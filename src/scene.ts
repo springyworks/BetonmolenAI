@@ -63,6 +63,15 @@ export interface SceneState {
   ritualBells: number;
 }
 
+/** What the user is currently touching / dragging */
+export type HitTarget =
+  | { kind: 'drum' }
+  | { kind: 'smallai' }
+  | { kind: 'idea'; idea: IdeaBall }
+  | { kind: 'codefrag'; frag: CodeFragment }
+  | { kind: 'hopper' }
+  | { kind: 'none' };
+
 interface SmokeParticle {
   x: number;
   y: number;
@@ -147,6 +156,142 @@ export class BetonmolenScene {
     this.h = h;
     this.state.smallAI.x = w * 0.78;
     this.state.smallAI.y = h * 0.72;
+  }
+
+  // ═══════════════════════════════════════════════════
+  //  HIT TESTING & POINTER INTERACTION
+  // ═══════════════════════════════════════════════════
+
+  /** Returns the interactive element under (x, y) in scene coords */
+  hitTest(x: number, y: number): HitTarget {
+    const s = this.state;
+    const groundY = this.h * 0.78;
+    const mixerCX = this.w * 0.38;
+    const mixerCY = groundY - 120;
+
+    // Check ideas first (top-most, small targets)
+    for (const idea of s.ideas) {
+      if (idea.phase !== 'flying') continue;
+      if (Math.hypot(x - idea.x, y - idea.y) < idea.r + 8) {
+        return { kind: 'idea', idea };
+      }
+    }
+
+    // Code fragments
+    for (const frag of s.codeFragments) {
+      if (frag.alpha < 0.2) continue;
+      if (Math.abs(x - frag.x) < 65 && Math.abs(y - frag.y) < 12) {
+        return { kind: 'codefrag', frag };
+      }
+    }
+
+    // Small AI (30px radius around head)
+    const ai = s.smallAI;
+    const aiBobY = Math.sin(ai.bobPhase) * 3;
+    if (Math.hypot(x - ai.x, y - (ai.y + aiBobY - 30)) < 35) {
+      return { kind: 'smallai' };
+    }
+
+    // Drum (ellipse hit test)
+    const dx = (x - mixerCX) / 70;
+    const dy = (y - mixerCY) / 60;
+    if (dx * dx + dy * dy < 1) {
+      return { kind: 'drum' };
+    }
+
+    // Hopper (trapezoid area above drum)
+    const hopperY = mixerCY - 55 - 15;
+    if (x > mixerCX - 38 && x < mixerCX + 38 && y > hopperY - 32 && y < hopperY + 8) {
+      return { kind: 'hopper' };
+    }
+
+    return { kind: 'none' };
+  }
+
+  /** Poke the small AI — it reacts */
+  pokeSmallAI(): void {
+    const ai = this.state.smallAI;
+    ai.mouthOpen = 0.6;
+    ai.armAngle = 0.7;
+    ai.outputText = ['eep!', 'hey!', '😳', 'no poke!', 'busy!', 'ow!'][
+      Math.floor(Math.random() * 6)
+    ];
+    ai.outputAlpha = 1.2;
+    ai.bobPhase += 2; // jump
+  }
+
+  /** Spin the drum manually (delta from drag) */
+  spinDrum(deltaX: number): void {
+    this.state.drumAngle += deltaX * 0.01;
+    this.state.drumSpeed = Math.min(0.08, Math.abs(deltaX * 0.002));
+    // Emit a few sparks
+    if (Math.abs(deltaX) > 5) {
+      this.state.smoke.push({
+        x: this.w * 0.38 + (Math.random() - 0.5) * 40,
+        y: this.h * 0.78 - 120 - 30,
+        vx: (Math.random() - 0.5) * 2,
+        vy: -1.5 - Math.random(),
+        r: 3 + Math.random() * 5,
+        alpha: 0.25,
+        age: 0,
+      });
+    }
+  }
+
+  /** Move an idea ball to a new position (user is dragging it) */
+  moveIdea(idea: IdeaBall, x: number, y: number): void {
+    idea.vx = (x - idea.x) * 0.3;
+    idea.vy = (y - idea.y) * 0.3;
+    idea.x = x;
+    idea.y = y;
+  }
+
+  /** Fling an idea ball (on release) */
+  flingIdea(idea: IdeaBall, vx: number, vy: number): void {
+    idea.vx = vx * 0.15;
+    idea.vy = vy * 0.15;
+  }
+
+  /** Tap on the hopper — shake it and maybe spawn a random particle */
+  tapHopper(): void {
+    this.state.grindPhase += 3;
+    const hopperX = this.w * 0.38;
+    const hopperY = this.h * 0.78 - 120 - 55 - 15;
+    for (let i = 0; i < 4; i++) {
+      this.state.smoke.push({
+        x: hopperX + (Math.random() - 0.5) * 30,
+        y: hopperY,
+        vx: (Math.random() - 0.5) * 1.5,
+        vy: -2 - Math.random() * 2,
+        r: 4 + Math.random() * 6,
+        alpha: 0.2,
+        age: 0,
+      });
+    }
+  }
+
+  /** Let the drum gradually return to idle speed */
+  releaseDrum(): void {
+    // Drum speed will decay in update() naturally via the grinding check
+    if (!this.state.grinding) {
+      this.state.drumSpeed = Math.max(0.005, this.state.drumSpeed * 0.95);
+    }
+  }
+
+  /** Create a free-floating idea ball at a position (for direct canvas interaction) */
+  createIdeaAt(text: string, x: number, y: number): IdeaBall {
+    const idea: IdeaBall = {
+      x, y,
+      vx: 0, vy: 0,
+      text: text.slice(0, 12),
+      r: 18 + Math.random() * 8,
+      color: IDEA_COLORS[Math.floor(Math.random() * IDEA_COLORS.length)],
+      alpha: 1,
+      phase: 'flying',
+      age: 0,
+    };
+    this.state.ideas.push(idea);
+    return idea;
   }
 
   throwIdea(text: string): void {
@@ -242,6 +387,12 @@ export class BetonmolenScene {
 
     // Drum rotation
     s.drumAngle += s.drumSpeed;
+
+    // Drum speed decay toward idle when not grinding
+    if (!s.grinding && s.drumSpeed > 0.006) {
+      s.drumSpeed *= 0.98;
+      if (s.drumSpeed < 0.006) s.drumSpeed = 0.005;
+    }
 
     // Halo glow pulse
     if (s.haloGlow > 0 && !s.grinding) {

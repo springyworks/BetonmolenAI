@@ -5,7 +5,7 @@
  * TypeScript toy programs. Touch-friendly, responsive, animated.
  */
 
-import { BetonmolenScene } from './scene';
+import { BetonmolenScene, type HitTarget, type IdeaBall } from './scene';
 import { generateToyProgram, highlightTS } from './code-gen';
 
 // ═══════════════════════════════════════════════════
@@ -122,6 +122,130 @@ setTimeout(() => {
     throwIdea();
   }
 }, 3500);
+
+// ═══════════════════════════════════════════════════
+//  POINTER / TOUCH INTERACTION ON CANVAS
+// ═══════════════════════════════════════════════════
+
+let dragging: HitTarget = { kind: 'none' };
+let dragStartX = 0;
+let dragStartY = 0;
+let lastPointerX = 0;
+let lastPointerY = 0;
+let pointerVX = 0;
+let pointerVY = 0;
+
+/** Convert pointer event coords to canvas-space coords */
+function canvasCoords(e: PointerEvent | Touch): { x: number; y: number } {
+  const rect = canvas.getBoundingClientRect();
+  return {
+    x: (e.clientX - rect.left),
+    y: (e.clientY - rect.top),
+  };
+}
+
+canvas.addEventListener('pointerdown', (e: PointerEvent) => {
+  if (e.button !== 0) return; // left button / first finger only
+  const { x, y } = canvasCoords(e);
+  const hit = scene.hitTest(x, y);
+  dragging = hit;
+  dragStartX = x;
+  dragStartY = y;
+  lastPointerX = x;
+  lastPointerY = y;
+  pointerVX = 0;
+  pointerVY = 0;
+
+  canvas.setPointerCapture(e.pointerId);
+  userInteracted = true;
+
+  // Immediate feedback on tap
+  if (hit.kind === 'smallai') {
+    scene.pokeSmallAI();
+  } else if (hit.kind === 'hopper') {
+    scene.tapHopper();
+  }
+});
+
+canvas.addEventListener('pointermove', (e: PointerEvent) => {
+  if (dragging.kind === 'none') {
+    // Hover cursor changes
+    const { x, y } = canvasCoords(e);
+    const hit = scene.hitTest(x, y);
+    canvas.style.cursor = hit.kind === 'none' ? 'default'
+      : hit.kind === 'drum' ? 'grab'
+      : hit.kind === 'idea' ? 'grab'
+      : hit.kind === 'smallai' ? 'pointer'
+      : hit.kind === 'hopper' ? 'pointer'
+      : 'default';
+    return;
+  }
+
+  const { x, y } = canvasCoords(e);
+  const dx = x - lastPointerX;
+  const dy = y - lastPointerY;
+  pointerVX = dx;
+  pointerVY = dy;
+
+  if (dragging.kind === 'drum') {
+    scene.spinDrum(dx);
+    canvas.style.cursor = 'grabbing';
+  } else if (dragging.kind === 'idea') {
+    scene.moveIdea(dragging.idea, x, y);
+    canvas.style.cursor = 'grabbing';
+  }
+
+  lastPointerX = x;
+  lastPointerY = y;
+});
+
+canvas.addEventListener('pointerup', (e: PointerEvent) => {
+  const { x, y } = canvasCoords(e);
+
+  if (dragging.kind === 'drum') {
+    scene.releaseDrum();
+  } else if (dragging.kind === 'idea') {
+    scene.flingIdea(dragging.idea, pointerVX, pointerVY);
+  } else if (dragging.kind === 'none') {
+    // Tap on empty space: if user has typed text, create an idea ball at tap point
+    const text = ideaField.value.trim();
+    if (text && !busy) {
+      const idea = scene.createIdeaAt(text, x, y);
+      // Give it velocity toward the hopper
+      const hopperX = W * 0.38;
+      const hopperY = H * 0.22;
+      idea.vx = (hopperX - x) / 80;
+      idea.vy = (hopperY - y) / 80 - 3;
+      ideaField.value = '';
+
+      // Trigger the code generation
+      busy = true;
+      const program = generateToyProgram(text);
+      setTimeout(() => {
+        codeOutput.classList.add('visible');
+        codeArea.innerHTML = '';
+        document.querySelector('#code-output .code-title')!.textContent = `// ${program.title}`;
+        const highlighted = highlightTS(program.code);
+        typewriter(codeArea, highlighted, 0, () => {
+          scene.emitCode(program.code);
+          busy = false;
+        });
+      }, 1800);
+    }
+  }
+
+  canvas.style.cursor = 'default';
+  dragging = { kind: 'none' };
+});
+
+canvas.addEventListener('pointercancel', () => {
+  if (dragging.kind === 'drum') scene.releaseDrum();
+  dragging = { kind: 'none' };
+  canvas.style.cursor = 'default';
+});
+
+// Prevent default touch behavior on the canvas (scrolling, zooming)
+canvas.style.touchAction = 'none';
 
 // ═══════════════════════════════════════════════════
 //  ANIMATION LOOP
